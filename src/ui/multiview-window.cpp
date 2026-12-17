@@ -46,14 +46,22 @@ constexpr int kDefaultWidth = 1280;
 constexpr int kDefaultHeight = 720;
 
 // Index of the monitor a fullscreen window should return to: by name, since
-// indices shift when monitors are added or removed, then by index
+// indices shift when monitors are added or removed, then by index. Identical
+// monitors share a name, so the saved index picks between them
 int FindScreen(const WindowState &state)
 {
 	QList<QScreen *> screens = QGuiApplication::screens();
+	int byName = -1;
 	for (int i = 0; i < (int)screens.size(); i++) {
-		if (!state.screenName.isEmpty() && screens[i]->name() == state.screenName)
+		if (state.screenName.isEmpty() || screens[i]->name() != state.screenName)
+			continue;
+		if (i == state.screenIndex)
 			return i;
+		if (byName < 0)
+			byName = i;
 	}
+	if (byName >= 0)
+		return byName;
 	if (state.screenIndex >= 0 && state.screenIndex < (int)screens.size())
 		return state.screenIndex;
 	return -1;
@@ -89,8 +97,8 @@ MultiviewWindow::MultiviewWindow(const QString &id)
 	connect(clockTimer, &QTimer::timeout, this, [this]() { renderer_->tick(); });
 	clockTimer->start(250);
 
-	updateTitle();
 	restoreWindowState(cm->windowState(id_));
+	updateTitle();
 	updateCursor();
 
 	openWindows_[id_] = this;
@@ -200,12 +208,14 @@ void MultiviewWindow::restoreWindowState(const WindowState &state)
 		geometry = CenteredOnPrimaryScreen(geometry.width(), geometry.height());
 	setGeometry(geometry);
 
-	if (state.fullscreen) {
-		int screenIndex = FindScreen(state);
-		// Deferred until after show(): fullscreen requested on a window that has
-		// not been shown yet lands on the wrong monitor, framed
-		if (screenIndex >= 0)
-			QTimer::singleShot(0, this, [this, screenIndex]() { setFullscreenOnMonitor(screenIndex); });
+	// Placed on its monitor and marked fullscreen while still hidden, so the
+	// first show() opens it there directly, never windowed on the saved
+	// windowed geometry first (as OBS restores its own projectors)
+	const int screenIndex = state.fullscreen ? FindScreen(state) : -1;
+	if (screenIndex >= 0) {
+		fullscreen_ = true;
+		setGeometry(QGuiApplication::screens()[screenIndex]->geometry());
+		setWindowState(windowState() | Qt::WindowFullScreen);
 	}
 
 	restoring_ = false;
