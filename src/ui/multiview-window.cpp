@@ -210,11 +210,16 @@ void MultiviewWindow::restoreWindowState(const WindowState &state)
 
 	// Placed on its monitor and marked fullscreen while still hidden, so the
 	// first show() opens it there directly, never windowed on the saved
-	// windowed geometry first (as OBS restores its own projectors)
+	// windowed geometry first (as OBS restores its own projectors).
+	// setScreen() is what binds it to the monitor: a hidden widget's geometry
+	// does not reach its native window, which goes fullscreen on its own
+	// screen, the primary one until told otherwise
 	const int screenIndex = state.fullscreen ? FindScreen(state) : -1;
 	if (screenIndex >= 0) {
+		QScreen *target = QGuiApplication::screens()[screenIndex];
 		fullscreen_ = true;
-		setGeometry(QGuiApplication::screens()[screenIndex]->geometry());
+		setScreen(target);
+		setGeometry(target->geometry());
 		setWindowState(windowState() | Qt::WindowFullScreen);
 	}
 
