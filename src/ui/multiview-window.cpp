@@ -35,6 +35,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 QMap<QString, MultiviewWindow *> MultiviewWindow::openWindows_;
 bool MultiviewWindow::preserveOpenStateOnClose_ = false;
@@ -65,6 +66,11 @@ int FindScreen(const WindowState &state)
 	if (state.screenIndex >= 0 && state.screenIndex < (int)screens.size())
 		return state.screenIndex;
 	return -1;
+}
+
+QByteArray Describe(const QRect &r)
+{
+	return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).toUtf8();
 }
 
 QRect CenteredOnPrimaryScreen(int width, int height)
@@ -214,10 +220,21 @@ void MultiviewWindow::restoreWindowState(const WindowState &state)
 	// setScreen() is what binds it to the monitor: a hidden widget's geometry
 	// does not reach its native window, which goes fullscreen on its own
 	// screen, the primary one until told otherwise
+	const QList<QScreen *> screens = QGuiApplication::screens();
 	const int screenIndex = state.fullscreen ? FindScreen(state) : -1;
+	obs_log(LOG_INFO, "multiview '%s': restoring %s, saved monitor '%s' (index %d), windowed at %s, using index %d",
+		qUtf8Printable(GetConfigManager()->getMultiview(id_).name),
+		state.fullscreen ? "fullscreen" : "windowed", qUtf8Printable(state.screenName), state.screenIndex,
+		Describe(state.geometry).constData(), screenIndex);
+	for (int i = 0; state.fullscreen && i < (int)screens.size(); i++)
+		obs_log(LOG_INFO, "  monitor %d: '%s' at %s, scale %.2f%s", i, qUtf8Printable(screens[i]->name()),
+			Describe(screens[i]->geometry()).constData(), screens[i]->devicePixelRatio(),
+			screens[i] == QGuiApplication::primaryScreen() ? ", primary" : "");
+
 	if (screenIndex >= 0) {
-		QScreen *target = QGuiApplication::screens()[screenIndex];
+		QScreen *target = screens[screenIndex];
 		fullscreen_ = true;
+		verifyRestore_ = true;
 		setScreen(target);
 		setGeometry(target->geometry());
 		setWindowState(windowState() | Qt::WindowFullScreen);
@@ -226,7 +243,10 @@ void MultiviewWindow::restoreWindowState(const WindowState &state)
 	restoring_ = false;
 }
 
-void MultiviewWindow::saveWindowState()
+// The fullscreen monitor is only recorded when one is chosen, never from the
+// window's current screen: moves and resizes while a window is being shown can
+// report another monitor, which would then replace the saved one for good
+void MultiviewWindow::saveWindowState(QScreen *fullscreenTarget)
 {
 	if (restoring_)
 		return;
@@ -237,12 +257,36 @@ void MultiviewWindow::saveWindowState()
 		state.geometry = geometry();
 	state.fullscreen = fullscreen_;
 
-	if (QScreen *current = screen()) {
-		state.screenName = current->name();
-		state.screenIndex = (int)QGuiApplication::screens().indexOf(current);
+	if (fullscreenTarget) {
+		state.screenName = fullscreenTarget->name();
+		state.screenIndex = (int)QGuiApplication::screens().indexOf(fullscreenTarget);
 	}
 
 	cm->setWindowState(id_, state);
+}
+
+// Runs once a restored fullscreen window has settled: reports where it ended
+// up, and moves it if that is not the saved monitor
+void MultiviewWindow::verifyRestoredScreen()
+{
+	const QList<QScreen *> screens = QGuiApplication::screens();
+	const int index = fullscreen_ ? FindScreen(GetConfigManager()->windowState(id_)) : -1;
+	if (index < 0)
+		return;
+
+	QScreen *target = screens[index];
+	const bool onTarget = target->geometry().contains(geometry().center());
+	obs_log(onTarget ? LOG_INFO : LOG_WARNING,
+		"multiview '%s': restored at %s on monitor '%s' (index %d), wanted '%s' (index %d) at %s%s",
+		qUtf8Printable(GetConfigManager()->getMultiview(id_).name), Describe(geometry()).constData(),
+		qUtf8Printable(screen()->name()), (int)screens.indexOf(screen()), qUtf8Printable(target->name()), index,
+		Describe(target->geometry()).constData(), onTarget ? "" : ", moving it");
+	if (onTarget)
+		return;
+
+	// Through windowed, the path the menu takes on a visible window
+	setWindowed();
+	setFullscreenOnMonitor(index);
 }
 
 void MultiviewWindow::setOpen(bool open)
@@ -257,6 +301,8 @@ void MultiviewWindow::showEvent(QShowEvent *event)
 {
 	MultiviewDisplay::showEvent(event);
 	setOpen(true);
+	if (std::exchange(verifyRestore_, false))
+		QTimer::singleShot(500, this, &MultiviewWindow::verifyRestoredScreen);
 }
 
 void MultiviewWindow::moveEvent(QMoveEvent *event)
@@ -295,7 +341,7 @@ void MultiviewWindow::changeEvent(QEvent *event)
 			return setWindowed(); // Left fullscreen by the window manager
 		fullscreen_ = true;
 		updateTitle();
-		saveWindowState();
+		saveWindowState(screen());
 	}
 }
 
@@ -405,7 +451,7 @@ void MultiviewWindow::setFullscreenOnMonitor(int screenIndex)
 	showFullScreen();
 
 	updateTitle();
-	saveWindowState();
+	saveWindowState(target);
 }
 
 void MultiviewWindow::setWindowed()

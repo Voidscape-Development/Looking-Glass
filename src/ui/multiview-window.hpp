@@ -27,6 +27,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "../core/multiview-config.hpp"
 
 class MultiviewRenderer;
+class QScreen;
 
 /**
  * Top-level window showing one multiview. The whole window is a single OBS
@@ -81,7 +82,8 @@ protected:
 private:
 	void reloadConfig();
 	void restoreWindowState(const WindowState &state);
-	void saveWindowState();
+	void saveWindowState(QScreen *fullscreenTarget = nullptr);
+	void verifyRestoredScreen();
 	void setOpen(bool open);
 	void openEditDialog();
 	void switchToSceneAt(const QPointF &pos, bool doubleClick);
@@ -92,6 +94,7 @@ private:
 	std::unique_ptr<MultiviewRenderer> renderer_;
 	bool fullscreen_ = false;
 	bool restoring_ = false;
+	bool verifyRestore_ = false;
 
 	static QMap<QString, MultiviewWindow *> openWindows_;
 	static bool preserveOpenStateOnClose_;
